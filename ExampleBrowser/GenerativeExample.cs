@@ -2,8 +2,8 @@ using System;
 using System.Collections.Generic;
 using System.Reflection;
 using System.Threading.Tasks;
-using System.Windows;
 using Generative;
+using UILayout;
 
 namespace ExampleBrowser
 {
@@ -53,13 +53,18 @@ namespace ExampleBrowser
             {
                 painter = new BoundsPainter();
 
-                Task.Run(() =>
-                {
-                    MessageBox.Show((ex is TargetInvocationException) ? ex.InnerException.ToString() : ex.ToString(), "Error Creating Example");
-                });
+                ShowError("Error Creating Example", (ex is TargetInvocationException) ? ex.InnerException : ex);
             }
 
             return painter;
+        }
+
+        /// <summary>The exception's message in a popup (on the UI thread), all of it on the console.</summary>
+        public static void ShowError(string title, Exception ex)
+        {
+            Console.Error.WriteLine(title + ": " + ex);
+
+            Layout.Current.ShowContinuePopup(title + ": " + ex.Message);
         }
     }
 }

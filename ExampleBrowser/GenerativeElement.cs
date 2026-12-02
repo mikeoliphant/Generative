@@ -1,225 +1,158 @@
 using System;
 using System.Collections.Generic;
-using System.ComponentModel;
-using System.Threading.Tasks;
-using System.Windows;
-using System.Windows.Media;
-using System.Windows.Media.Imaging;
 using SkiaSharp;
 using Generative;
+using UILayout;
 
 namespace ExampleBrowser
 {
-    [DefaultEvent("PaintSurface")]
-    [DefaultProperty("Name")]
-    public class GenerativeElement : FrameworkElement
+    /// <summary>
+    /// Shows an example, painted progressively a step each update (<see cref="Update"/>) into a bitmap at the screen's
+    /// pixels. The painting has the example's aspect ratio, as large as fits and centered; it starts over when its size
+    /// changes.
+    /// </summary>
+    public class GenerativeElement : UIElement
     {
-        private const double BitmapDpi = 96.0;
-
-        private readonly bool designMode;
-
-        private WriteableBitmap bitmap;
-        private SKSurface surface;
-        private bool ignorePixelScaling;
-
         GenerativeExample example;
-        IEnumerator<bool> paintEnumerator = null;
-        bool needRePaint = false;
+        IEnumerator<bool> paintEnumerator;
+        bool restart;
 
-        public GenerativeElement()
-        {
-            designMode = DesignerProperties.GetIsInDesignMode(this);
-        }
+        SKBitmap bitmap;
+        SKCanvas canvas;
 
-        public SKSize CanvasSize { get; private set; }
-
-        public bool IgnorePixelScaling
-        {
-            get => ignorePixelScaling;
-            set
-            {
-                ignorePixelScaling = value;
-
-                UpdatePaint();
-            }
-        }
+        // Where the bitmap is drawn, in layout units (whole pixels)
+        SKRect paintBounds;
 
         public GenerativeExample Example
         {
-            get => this.example;
+            get => example;
             set
             {
-                this.example = value;
+                example = value;
 
-                double desiredWidth = example.Value.DesiredAspectRatio * Height;
-
-                if (Width != desiredWidth)
-                {
-                    Width = desiredWidth;
-                }
-
-                paintEnumerator = null;
-                UpdatePaint();
+                RePaint();
             }
         }
 
-        protected override void OnInitialized(EventArgs e)
+        /// <summary>Paints the example again, from a new random seed.</summary>
+        public void RePaint()
         {
-            base.OnInitialized(e);
-
-            CompositionTarget.Rendering += CompositionTarget_Rendering;
+            paintEnumerator = null;
+            restart = true;
         }
 
-        private void CompositionTarget_Rendering(object sender, EventArgs e)
+        /// <summary>Paints the next step (or starts over); call it every update.</summary>
+        public void Update()
         {
-            if (paintEnumerator != null)
-            {
-                UpdatePaint();
-            }
-        }
-
-        protected override void OnRender(DrawingContext drawingContext)
-        {
-            base.OnRender(drawingContext);
-
-            if (designMode)
+            if (example == null)
                 return;
 
-            if (Visibility != Visibility.Visible || PresentationSource.FromVisual(this) == null)
+            if (!UpdateBitmap())
                 return;
 
-            var size = CreateSize(out var unscaledSize, out var scaleX, out var scaleY);
-            var userVisibleSize = IgnorePixelScaling ? unscaledSize : size;
+            if (restart)
+                StartPaint();
 
-            CanvasSize = userVisibleSize;
-
-            if (size.Width <= 0 || size.Height <= 0)
-                return;
-
-            var info = new SKImageInfo(size.Width, size.Height, SKImageInfo.PlatformColorType, SKAlphaType.Premul);
-
-            // reset the bitmap if the size has changed
-            if (bitmap == null || info.Width != bitmap.PixelWidth || info.Height != bitmap.PixelHeight)
-            {
-                needRePaint = true;
-
-                bitmap = new WriteableBitmap(info.Width, size.Height, BitmapDpi * scaleX, BitmapDpi * scaleY, PixelFormats.Pbgra32, null);
-
-                surface = SKSurface.Create(info, bitmap.BackBuffer, bitmap.BackBufferStride);
-
-                paintEnumerator = null;
-            }
-
-            if (needRePaint)
-            {
-                needRePaint = false;
-
-                // draw on the bitmap
-                bitmap.Lock();
-                if (IgnorePixelScaling)
-                {
-                    var canvas = surface.Canvas;
-                    canvas.Scale(scaleX, scaleY);
-                    canvas.Save();
-                }
-
-                PaintSurface(surface, info.WithSize(userVisibleSize));
-
-                // draw the bitmap to the screen
-                bitmap.AddDirtyRect(new Int32Rect(0, 0, info.Width, size.Height));
-                bitmap.Unlock();
-            }
-
-            drawingContext.DrawImage(bitmap, new Rect(0, 0, ActualWidth, ActualHeight));
-        }
-
-        protected virtual void PaintSurface(SKSurface surface, SKImageInfo info)
-        {
-            if (Example == null)
+            if (paintEnumerator == null)
                 return;
 
             try
             {
-                if (paintEnumerator == null)
-                {
-                    SKCanvas canvas = surface.Canvas;
-
-                    canvas.Clear(SKColors.White);
-
-                    BoundsPainter drawer = Example.Value;
-
-                    drawer.RandomSeed = (int)(DateTime.Now.Ticks % uint.MaxValue);
-
-                    drawer.SetCanvas(canvas);
-
-                    paintEnumerator = drawer.ProgressivePaint(new SKRect(0, 0, info.Width, info.Height)).GetEnumerator();
-                }
-
+                // Up to the step that asks to be shown, or the end
                 do
                 {
-                    if (paintEnumerator.MoveNext())
-                    {
-                    }
-                    else
-                    {
+                    if (!paintEnumerator.MoveNext())
                         paintEnumerator = null;
-                    }
                 }
                 while ((paintEnumerator != null) && !paintEnumerator.Current);
             }
             catch (Exception ex)
             {
-                Task.Run(() =>
-                {
-                    MessageBox.Show(ex.ToString(), "Error Running Example");
-                });
+                paintEnumerator = null;
+
+                GenerativeExample.ShowError("Error Running Example", ex);
             }
+
+            Layout.Current.AddDirtyRect(new RectF(paintBounds.Left, paintBounds.Top, paintBounds.Width, paintBounds.Height));
         }
 
-        protected override void OnRenderSizeChanged(SizeChangedInfo sizeInfo)
+        // The bitmap the size of the painting in pixels: a new one (and the painting starts over) when that changed.
+        // False if there's no room to paint.
+        bool UpdateBitmap()
         {
-            base.OnRenderSizeChanged(sizeInfo);
+            float scale = Layout.Current.TotalScale;
 
-            InvalidateVisual();
+            int left = (int)Math.Round(ContentBounds.X * scale);
+            int top = (int)Math.Round(ContentBounds.Y * scale);
+            int width = (int)Math.Round(ContentBounds.Right * scale) - left;
+            int height = (int)Math.Round(ContentBounds.Bottom * scale) - top;
+
+            float aspectRatio = example.Value.DesiredAspectRatio;
+
+            int paintWidth = width;
+            int paintHeight = height;
+
+            if (width > (height * aspectRatio))
+                paintWidth = (int)Math.Round(height * aspectRatio);
+            else
+                paintHeight = (int)Math.Round(width / aspectRatio);
+
+            if ((paintWidth <= 0) || (paintHeight <= 0))
+                return false;
+
+            left += (width - paintWidth) / 2;
+            top += (height - paintHeight) / 2;
+
+            paintBounds = SKRect.Create(left / scale, top / scale, paintWidth / scale, paintHeight / scale);
+
+            if ((bitmap != null) && (bitmap.Width == paintWidth) && (bitmap.Height == paintHeight))
+                return true;
+
+            canvas?.Dispose();
+            bitmap?.Dispose();
+
+            bitmap = new SKBitmap(paintWidth, paintHeight);
+            canvas = new SKCanvas(bitmap);
+
+            // The theme's background around the painting
+            Layout.Current.AddDirtyRect(ContentBounds);
+
+            RePaint();
+
+            return true;
         }
 
-        public void UpdatePaint()
+        void StartPaint()
         {
-            InvalidateVisual();
+            restart = false;
 
-            needRePaint = true;
-        }
+            canvas.Clear(SKColors.White);
 
-        public void RePaint()
-        {
-            paintEnumerator = null;
+            BoundsPainter drawer = example.Value;
 
-            UpdatePaint();
-        }
+            drawer.RandomSeed = (int)(DateTime.Now.Ticks % uint.MaxValue);
 
-        private SKSizeI CreateSize(out SKSizeI unscaledSize, out float scaleX, out float scaleY)
-        {
-            unscaledSize = SKSizeI.Empty;
-            scaleX = 1.0f;
-            scaleY = 1.0f;
+            drawer.SetCanvas(canvas);
 
-            var w = ActualWidth;
-            var h = ActualHeight;
-
-            if (!IsPositive(w) || !IsPositive(h))
-                return SKSizeI.Empty;
-
-            unscaledSize = new SKSizeI((int)w, (int)h);
-
-            var m = PresentationSource.FromVisual(this).CompositionTarget.TransformToDevice;
-            scaleX = (float)m.M11;
-            scaleY = (float)m.M22;
-            return new SKSizeI((int)(w * scaleX), (int)(h * scaleY));
-
-            bool IsPositive(double value)
+            try
             {
-                return !double.IsNaN(value) && !double.IsInfinity(value) && value > 0;
+                paintEnumerator = drawer.ProgressivePaint(new SKRect(0, 0, bitmap.Width, bitmap.Height)).GetEnumerator();
             }
+            catch (Exception ex)
+            {
+                GenerativeExample.ShowError("Error Running Example", ex);
+            }
+        }
+
+        protected override void DrawContents()
+        {
+            base.DrawContents();
+
+            if (bitmap == null)
+                return;
+
+            // At the screen's pixels: the layout's canvas is scaled to layout units
+            SkiaLayout.Current.GraphicsContext.Canvas.DrawBitmap(bitmap, paintBounds, SKSamplingOptions.Default);
         }
     }
 }

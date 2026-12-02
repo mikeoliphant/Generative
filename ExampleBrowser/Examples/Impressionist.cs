@@ -34,7 +34,7 @@ namespace ExampleBrowser
 
                     float scale = Math.Min(xScale, yScale);
 
-                    bitmap = bitmap.Resize(new SKImageInfo((int)(bitmap.Width * scale), (int)(bitmap.Height * scale)), SKFilterQuality.High);
+                    bitmap = bitmap.Resize(new SKImageInfo((int)(bitmap.Width * scale), (int)(bitmap.Height * scale)), new SKSamplingOptions(SKCubicResampler.Mitchell));
                 }
 
                 bitmapDensity = ImageUtil.GetBitmapDensity(bitmap);

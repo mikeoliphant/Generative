@@ -33,7 +33,7 @@ namespace ExampleBrowser
 
                 float scale = Math.Min(xScale, yScale);
 
-                colorBitmap = colorBitmap.Resize(new SKImageInfo((int)(colorBitmap.Width * scale), (int)(colorBitmap.Height * scale)), SKFilterQuality.High);
+                colorBitmap = colorBitmap.Resize(new SKImageInfo((int)(colorBitmap.Width * scale), (int)(colorBitmap.Height * scale)), new SKSamplingOptions(SKCubicResampler.Mitchell));
             }
 
             colorSubdivider = new ColorSubdivider(colorBitmap, 0.03f);
